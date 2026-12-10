@@ -53,7 +53,21 @@ body::before {
 .muted { color: var(--muted); }
 .row-gap { display: flex; align-items: center; gap: 8px; }
 
-/* Accessible focus outlines */
+/* Accessible skip link & focus outlines */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 120;
+  background: var(--indigo);
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus { left: 12px; }
+
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,

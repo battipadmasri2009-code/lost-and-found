@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <a href="#mainContent" class="skip-link">Skip to main content</a>
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
@@ -71,14 +72,15 @@
     </section>
 
     <!-- Main Navigation Tabs -->
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="matches" role="tab">🕵️ Detective Match Board</button>
-      <button class="tab" data-tab="map" role="tab">🗺️ Campus Map &amp; Inventory</button>
-      <button class="tab" data-tab="agents" role="tab">🤖 Multi-Agent Command Center</button>
+    <nav class="tabs" id="main-tabs" role="tablist" aria-label="Primary Views">
+      <button class="tab active" id="btn-tab-matches" data-tab="matches" role="tab" aria-selected="true" aria-controls="tab-matches">🕵️ Detective Match Board</button>
+      <button class="tab" id="btn-tab-map" data-tab="map" role="tab" aria-selected="false" aria-controls="tab-map">🗺️ Campus Map &amp; Inventory</button>
+      <button class="tab" id="btn-tab-agents" data-tab="agents" role="tab" aria-selected="false" aria-controls="tab-agents">🤖 Multi-Agent Command Center</button>
     </nav>
 
+    <main id="mainContent">
     <!-- Tab 1: Detective Match Board -->
-    <main class="tab-panel active" id="tab-matches">
+    <section class="tab-panel active" id="tab-matches" role="tabpanel" aria-labelledby="btn-tab-matches">
       <div class="panel-toolbar">
         <div class="filter-pills" id="matchStatusFilters">
           <button class="pill active" data-status="all">All Matches</button>
@@ -93,10 +95,10 @@
       </div>
 
       <div id="matchesGrid" class="matches-grid"></div>
-    </main>
+    </section>
 
     <!-- Tab 2: Campus Map & Inventory -->
-    <main class="tab-panel" id="tab-map">
+    <section class="tab-panel" id="tab-map" role="tabpanel" aria-labelledby="btn-tab-map">
       <div class="map-layout">
         <section class="card map-card">
           <div class="card-header">
@@ -129,10 +131,10 @@
           <div id="inventoryList" class="inventory-list"></div>
         </section>
       </div>
-    </main>
+    </section>
 
     <!-- Tab 3: Multi-Agent Command Center -->
-    <main class="tab-panel" id="tab-agents">
+    <section class="tab-panel" id="tab-agents" role="tabpanel" aria-labelledby="btn-tab-agents">
       <section class="agent-pipeline-card card">
         <div class="card-header">
           <div>
@@ -151,6 +153,7 @@
         </div>
         <div id="agentTraceFeed" class="trace-feed"></div>
       </section>
+    </section>
     </main>
   </div>
 

@@ -129,8 +129,18 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_items_type_status ON items(report_type, status);
+                CREATE INDEX IF NOT EXISTS idx_matches_score ON matches(overall_score DESC);
+                CREATE INDEX IF NOT EXISTS idx_notifs_role_time ON notifications(recipient_role, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_events_workflow ON agent_events(workflow_id);
                 """
             )
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+            except sqlite3.OperationalError:
+                pass
 
     @staticmethod
     def _decode_item(row: sqlite3.Row | None, include_private: bool = False) -> dict[str, Any] | None:

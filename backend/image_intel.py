@@ -64,8 +64,10 @@ def _paeth_predictor(a: int, b: int, c: int) -> int:
     return c
 
 
-def decode_png_rgb(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]] | None:
-    """Decode an 8-bit PNG (RGB, RGBA, Grayscale, or Indexed) into flat RGB pixels."""
+def decode_png_rgb(
+    data: bytes, max_sample_dim: int | None = None
+) -> tuple[int, int, list[tuple[int, int, int]]] | None:
+    """Decode an 8-bit PNG (RGB, RGBA, Grayscale, or Indexed) into RGB pixels (optionally downsampled on the fly)."""
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         return None
     pos = 8
@@ -113,7 +115,10 @@ def decode_png_rgb(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]] |
     prev_row = bytearray(stride)
     pixels: list[tuple[int, int, int]] = []
     idx = 0
-    for _ in range(height):
+    step_y = max(1, (height + max_sample_dim - 1) // max_sample_dim) if max_sample_dim and height > max_sample_dim else 1
+    step_x = max(1, (width + max_sample_dim - 1) // max_sample_dim) if max_sample_dim and width > max_sample_dim else 1
+
+    for y in range(height):
         ftype = raw[idx]
         idx += 1
         scan = bytearray(raw[idx : idx + stride])
@@ -138,30 +143,36 @@ def decode_png_rgb(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]] |
                 scan[i] = (scan[i] + _paeth_predictor(a, b, c)) & 0xFF
 
         prev_row = scan
+        if y % step_y != 0:
+            continue
         if color_type == 2:
-            for i in range(0, stride, 3):
+            for x in range(0, width, step_x):
+                i = x * 3
                 pixels.append((scan[i], scan[i + 1], scan[i + 2]))
         elif color_type == 6:
-            for i in range(0, stride, 4):
+            for x in range(0, width, step_x):
+                i = x * 4
                 alpha = scan[i + 3] / 255.0
                 r = int(scan[i] * alpha + 245 * (1.0 - alpha))
                 g = int(scan[i + 1] * alpha + 245 * (1.0 - alpha))
                 b = int(scan[i + 2] * alpha + 245 * (1.0 - alpha))
                 pixels.append((r, g, b))
         elif color_type == 0:
-            for i in range(stride):
-                v = scan[i]
+            for x in range(0, width, step_x):
+                v = scan[x]
                 pixels.append((v, v, v))
         elif color_type == 4:
-            for i in range(0, stride, 2):
-                v = scan[i]
+            for x in range(0, width, step_x):
+                v = scan[x * 2]
                 pixels.append((v, v, v))
         elif color_type == 3:
-            for i in range(stride):
-                pidx = scan[i]
+            for x in range(0, width, step_x):
+                pidx = scan[x]
                 pixels.append(palette[pidx] if pidx < len(palette) else (128, 128, 128))
 
-    return width, height, pixels
+    out_w = (width + step_x - 1) // step_x
+    out_h = (height + step_y - 1) // step_y
+    return out_w, out_h, pixels
 
 
 def encode_png_rgb(width: int, height: int, pixels: list[tuple[int, int, int]]) -> bytes:
@@ -351,7 +362,7 @@ def analyze_image_file(
         path = Path(file_path)
         if path.exists() and path.is_file():
             raw_bytes = path.read_bytes()
-            decoded = decode_png_rgb(raw_bytes)
+            decoded = decode_png_rgb(raw_bytes, max_sample_dim=64)
             if decoded:
                 w, h, pixels = decoded
                 features = compute_features_from_rgb(w, h, pixels)

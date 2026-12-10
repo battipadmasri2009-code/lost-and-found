@@ -21,6 +21,18 @@ from backend.seed_data import seed_initial_cases
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
 
+SECURITY_HEADERS: list[tuple[str, str]] = [
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    ),
+]
+
 
 def load_dotenv(env_path: Path | None = None) -> None:
     """Load KEY=VALUE pairs from .env into os.environ without overwriting existing vars."""
@@ -47,6 +59,19 @@ def _safe_filename(ext: str) -> str:
     return f"upload_{uuid.uuid4().hex[:10]}.{clean_ext}"
 
 
+def _has_valid_image_magic(raw: bytes, ext: str) -> bool:
+    """Verify file magic bytes match an allowed raster image format."""
+    if ext == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == "jpg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if ext == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    if ext == "gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    return False
+
+
 def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Path = UPLOAD_DIR) -> tuple[Path, str]:
     upload_dir.mkdir(parents=True, exist_ok=True)
     header, _, b64_part = data_url.partition(",")
@@ -57,9 +82,16 @@ def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Pat
         ext = "jpg"
     elif "image/webp" in header or filename_hint.lower().endswith(".webp"):
         ext = "webp"
-    raw = base64.b64decode(b64_part)
+    elif "image/gif" in header or filename_hint.lower().endswith(".gif"):
+        ext = "gif"
+    try:
+        raw = base64.b64decode(b64_part, validate=True)
+    except Exception as exc:
+        raise ValueError("Malformed base64 image payload") from exc
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("Image exceeds 8 MB limit")
+    if not _has_valid_image_magic(raw, ext):
+        raise ValueError("Invalid or unsupported image file signature")
     fname = _safe_filename(ext)
     out_path = upload_dir / fname
     out_path.write_bytes(raw)
@@ -202,6 +234,12 @@ def _handle_request(
                         return _json_response({"error": f"Missing required field: {req_field}"}, HTTPStatus.BAD_REQUEST)
                 if body["report_type"] not in ("lost", "found"):
                     return _json_response({"error": "report_type must be 'lost' or 'found'"}, HTTPStatus.BAD_REQUEST)
+                if len(str(body.get("title", ""))) > 160:
+                    return _json_response({"error": "title must be 160 characters or fewer"}, HTTPStatus.BAD_REQUEST)
+                if len(str(body.get("description", ""))) > 2000:
+                    return _json_response({"error": "description must be 2000 characters or fewer"}, HTTPStatus.BAD_REQUEST)
+                if len(str(body.get("private_details", ""))) > 1000:
+                    return _json_response({"error": "private_details must be 1000 characters or fewer"}, HTTPStatus.BAD_REQUEST)
 
                 image_path_obj: Path | None = None
                 if body.get("image_data_url"):
@@ -229,9 +267,11 @@ def _handle_request(
             if m_verify:
                 match_id = m_verify.group(1)
                 answers = body.get("answers") or []
-                if not isinstance(answers, list):
-                    return _json_response({"error": "answers must be a list"}, HTTPStatus.BAD_REQUEST)
-                slot = body.get("preferred_slot") or "Today, 2:00 PM - 5:00 PM"
+                if not isinstance(answers, list) or len(answers) > 5:
+                    return _json_response({"error": "answers must be a list of at most 5 items"}, HTTPStatus.BAD_REQUEST)
+                if any(len(str(a)) > 500 for a in answers):
+                    return _json_response({"error": "each answer must be 500 characters or fewer"}, HTTPStatus.BAD_REQUEST)
+                slot = str(body.get("preferred_slot") or "Today, 2:00 PM - 5:00 PM")[:80]
                 return _json_response(
                     orchestrator.submit_verification(match_id, [str(a) for a in answers], preferred_slot=slot)
                 )
@@ -307,6 +347,8 @@ def make_handler(
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            for hk, hv in SECURITY_HEADERS:
+                self.send_header(hk, hv)
             if content_type.startswith("application/json"):
                 self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -363,6 +405,7 @@ def _wsgi_app(environ: dict[str, Any], start_response: Callable[..., Any]) -> It
     headers = [
         ("Content-Type", content_type),
         ("Content-Length", str(len(body))),
+        *SECURITY_HEADERS,
     ]
     if content_type.startswith("application/json"):
         headers.append(("Cache-Control", "no-store"))

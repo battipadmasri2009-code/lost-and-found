@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import app as app_mod
 from app import make_handler
 from backend.agents import AgentOrchestrator
 from backend.db import Database
@@ -231,6 +234,162 @@ class MultiAgentWorkflowTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_security_headers_path_traversal_and_magic_bytes(self) -> None:
+        os.environ["DETECTIVE_QUIET"] = "1"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db = Database(tmp_path / "sec.db")
+            orchestrator = AgentOrchestrator(db)
+            upload_dir = tmp_path / "uploads"
+            upload_dir.mkdir(parents=True, exist_ok=True)
+
+            handler = make_handler(db, orchestrator, upload_dir=upload_dir)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                with urllib.request.urlopen(f"{base_url}/api/health") as resp:
+                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                    self.assertIn("default-src 'self'", resp.headers.get("Content-Security-Policy", ""))
+
+                # Fake PNG (HTML payload) must be rejected
+                fake_b64 = base64.b64encode(b"<script>alert(1)</script>").decode("ascii")
+                bad_img_payload = {
+                    "report_type": "lost",
+                    "title": "Test Item",
+                    "description": "Test description",
+                    "location_id": "central_library",
+                    "image_data_url": f"data:image/png;base64,{fake_b64}",
+                    "image_filename": "evil.png",
+                }
+                req = urllib.request.Request(
+                    f"{base_url}/api/items",
+                    data=json.dumps(bad_img_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # Oversized title must be rejected
+                long_payload = {
+                    "report_type": "lost",
+                    "title": "A" * 200,
+                    "description": "Valid description",
+                }
+                req_long = urllib.request.Request(
+                    f"{base_url}/api/items",
+                    data=json.dumps(long_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                    urllib.request.urlopen(req_long)
+                self.assertEqual(ctx2.exception.code, 400)
+
+                # Path traversal must never expose files outside uploads
+                with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                    urllib.request.urlopen(f"{base_url}/uploads/..%2Fapp.py")
+                self.assertIn(ctx3.exception.code, (403, 404))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_verification_lockout_staff_review_and_text_only_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "wf.db")
+            orchestrator = AgentOrchestrator(db)
+            now = datetime.now(timezone.utc)
+
+            # Text-only matching (no images)
+            r_lost = orchestrator.handle_new_report(
+                {
+                    "report_type": "lost",
+                    "title": "Black Casio Scientific Calculator",
+                    "description": "Left my black Casio fx-991EX calculator in Lecture Hall 2.",
+                    "private_details": "Sticker with initials M.R. on back cover.",
+                    "category": "Electronics",
+                    "location_id": "lecture_complex",
+                    "event_time": (now - timedelta(hours=3)).isoformat(),
+                    "reporter_name": "Mira",
+                    "reporter_contact": "mira@campus.edu",
+                }
+            )
+            r_found = orchestrator.handle_new_report(
+                {
+                    "report_type": "found",
+                    "title": "Casio Black Calculator Found",
+                    "description": "Found a black Casio scientific calculator in Lecture Hall Complex.",
+                    "private_details": "Back cover has sticker with initials M.R.",
+                    "category": "Electronics",
+                    "location_id": "lecture_complex",
+                    "event_time": (now - timedelta(hours=1)).isoformat(),
+                    "reporter_name": "Custodian",
+                    "reporter_contact": "lhc@campus.edu",
+                }
+            )
+            self.assertEqual(len(r_found["matches_discovered"]), 1)
+            match_id = r_found["matches_discovered"][0]["id"]
+            self.assertEqual(r_lost["item"]["status"], "OPEN")
+
+            # 3 failed attempts trigger lockout
+            for _ in range(3):
+                res = orchestrator.submit_verification(match_id, ["wrong", "wrong", "gym"])
+                self.assertEqual(res["match"]["status"], "REJECTED")
+            with self.assertRaises(ValueError):
+                orchestrator.submit_verification(match_id, ["M.R.", "Casio", "Lecture Hall"])
+
+            # Staff override approval still unlocks handoff
+            approved = orchestrator.staff_review_decision(match_id, "approve", "Checked student ID in person")
+            self.assertEqual(approved["match"]["status"], "HANDOFF_SCHEDULED")
+            self.assertTrue(approved["match"]["handoff_code"].startswith("RCV-"))
+
+    def test_large_png_downsampling_and_wsgi_entrypoint(self) -> None:
+        # Large 320x240 PNG downsampled on-the-fly
+        w, h = 320, 240
+        pixels = [(40, 120, 200)] * (w * h)
+        big_png = encode_png_rgb(w, h, pixels)
+        sampled = decode_png_rgb(big_png, max_sample_dim=64)
+        self.assertIsNotNone(sampled)
+        sw, sh, spx = sampled  # type: ignore[misc]
+        self.assertLessEqual(sw, 64)
+        self.assertLessEqual(sh, 64)
+        self.assertEqual(len(spx), sw * sh)
+
+        # WSGI app & application entrypoints
+        def call_wsgi(method: str, path: str, body: bytes = b"") -> tuple[str, dict[str, str], bytes]:
+            captured: dict[str, Any] = {}
+
+            def start_response(status: str, headers: list[tuple[str, str]]) -> None:
+                captured["status"] = status
+                captured["headers"] = dict(headers)
+
+            env = {
+                "REQUEST_METHOD": method,
+                "PATH_INFO": path,
+                "QUERY_STRING": "",
+                "CONTENT_LENGTH": str(len(body)),
+                "wsgi.input": io.BytesIO(body),
+            }
+            chunks = list(app_mod.app(env, start_response))
+            return captured["status"], captured["headers"], b"".join(chunks)
+
+        self.assertIs(app_mod.application, app_mod.app)
+        st, hdrs, body = call_wsgi("GET", "/api/health")
+        self.assertTrue(st.startswith("200"))
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertTrue(json.loads(body)["ok"])
+
+        st_404, _, _ = call_wsgi("GET", "/api/unknown")
+        self.assertTrue(st_404.startswith("404"))
+
+        st_405, _, _ = call_wsgi("DELETE", "/api/health")
+        self.assertTrue(st_405.startswith("405"))
 
 
 if __name__ == "__main__":

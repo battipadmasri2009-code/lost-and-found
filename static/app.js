@@ -258,7 +258,7 @@ function renderMatches() {
                 <span class="muted">${esc(lost.id)}</span>
               </div>
               <div class="item-mini-body">
-                ${lost.image_path ? `<img class="thumb" src="${esc(lost.image_path)}" alt="${esc(lost.title)}" />` : ""}
+                ${lost.image_path ? `<img class="thumb" loading="lazy" src="${esc(lost.image_path)}" alt="${esc(lost.title)}" />` : ""}
                 <div>
                   <h4>${esc(lost.title)}</h4>
                   <p>📍 ${esc(locName(lost.location_id))}</p>
@@ -274,7 +274,7 @@ function renderMatches() {
                 <span class="muted">${esc(found.id)}</span>
               </div>
               <div class="item-mini-body">
-                ${found.image_path ? `<img class="thumb" src="${esc(found.image_path)}" alt="${esc(found.title)}" />` : ""}
+                ${found.image_path ? `<img class="thumb" loading="lazy" src="${esc(found.image_path)}" alt="${esc(found.title)}" />` : ""}
                 <div>
                   <h4>${esc(found.title)}</h4>
                   <p>📍 ${esc(locName(found.location_id))}</p>
@@ -432,7 +432,7 @@ function renderInventory() {
     .map(
       (it) => `
       <div class="inv-row" data-inspect="${esc(it.id)}">
-        ${it.image_path ? `<img class="thumb" src="${esc(it.image_path)}" alt="${esc(it.title)}" />` : ""}
+        ${it.image_path ? `<img class="thumb" loading="lazy" src="${esc(it.image_path)}" alt="${esc(it.title)}" />` : ""}
         <div class="inv-row-main">
           <div class="inv-row-title">
             <span class="${it.report_type === "lost" ? "tag-lost" : "tag-found"}">${it.report_type.toUpperCase()}</span>
@@ -711,9 +711,13 @@ document.addEventListener("DOMContentLoaded", () => {
   // Tabs
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
     });
   });
