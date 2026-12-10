@@ -118,13 +118,44 @@ function renderAll() {
   renderNotifications();
 }
 
+function prefersReducedMotion() {
+  return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function animateCountUp(el, targetVal) {
+  const target = Number(targetVal) || 0;
+  const prev = Number(el.dataset.val ?? 0);
+  el.dataset.val = String(target);
+
+  if (prefersReducedMotion() || prev === target) {
+    el.textContent = String(target);
+    return;
+  }
+
+  if (el._countRaf) cancelAnimationFrame(el._countRaf);
+  const start = performance.now();
+  const duration = 520;
+  const step = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = String(Math.round(prev + (target - prev) * eased));
+    if (t < 1) {
+      el._countRaf = requestAnimationFrame(step);
+    } else {
+      el.textContent = String(target);
+      el._countRaf = null;
+    }
+  };
+  el._countRaf = requestAnimationFrame(step);
+}
+
 function renderStats() {
   const s = state.dashboard.stats || {};
-  document.getElementById("kpiLost").textContent = s.total_lost ?? 0;
-  document.getElementById("kpiFound").textContent = s.total_found ?? 0;
-  document.getElementById("kpiMatches").textContent = s.active_matches ?? 0;
-  document.getElementById("kpiVerified").textContent = s.verified_or_recovered ?? 0;
-  document.getElementById("kpiRecovered").textContent = s.recovered_items ?? 0;
+  animateCountUp(document.getElementById("kpiLost"), s.total_lost ?? 0);
+  animateCountUp(document.getElementById("kpiFound"), s.total_found ?? 0);
+  animateCountUp(document.getElementById("kpiMatches"), s.active_matches ?? 0);
+  animateCountUp(document.getElementById("kpiVerified"), s.verified_or_recovered ?? 0);
+  animateCountUp(document.getElementById("kpiRecovered"), s.recovered_items ?? 0);
 
   const badge = document.getElementById("notifBadge");
   const unread = s.unread_notifications ?? 0;
@@ -174,7 +205,7 @@ function renderMatches() {
   }
 
   grid.innerHTML = matches
-    .map((m) => {
+    .map((m, idx) => {
       const lost = m.lost_item || {};
       const found = m.found_item || {};
       const pct = Math.round((m.overall_score || 0) * 100);
@@ -211,7 +242,7 @@ function renderMatches() {
         : "";
 
       return `
-        <article class="match-card">
+        <article class="match-card card-enter" style="--stagger-index: ${Math.min(idx, 10)}">
           <div class="match-top">
             <div class="match-id-group">
               <span class="code-tag">${esc(m.id)}</span>
@@ -480,11 +511,28 @@ function renderNotifications() {
 }
 
 // Modals & Interactive Workflows
+let lastFocusedElement = null;
+
 function openModal(id) {
-  document.getElementById(id).classList.remove("hidden");
+  const el = document.getElementById(id);
+  if (!el) return;
+  lastFocusedElement = document.activeElement;
+  el.classList.remove("hidden");
+  el.setAttribute("aria-hidden", "false");
+  const focusTarget = el.querySelector("input:not([type='hidden']), select, textarea, button:not([data-close])");
+  if (focusTarget) {
+    requestAnimationFrame(() => focusTarget.focus());
+  }
 }
 function closeModal(id) {
-  document.getElementById(id).classList.add("hidden");
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.add("hidden");
+  el.setAttribute("aria-hidden", "true");
+  if (lastFocusedElement && typeof lastFocusedElement.focus === "function") {
+    lastFocusedElement.focus();
+    lastFocusedElement = null;
+  }
 }
 
 function openReportModal(type) {
@@ -704,20 +752,40 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnSweepFromAgents").addEventListener("click", triggerSweep);
 
   // Notifications drawer
+  const notifDrawer = document.getElementById("notifDrawer");
+  notifDrawer.setAttribute("aria-hidden", "true");
   document.getElementById("btnNotifs").addEventListener("click", () => {
-    document.getElementById("notifDrawer").classList.toggle("hidden");
+    const isHidden = notifDrawer.classList.toggle("hidden");
+    notifDrawer.setAttribute("aria-hidden", String(isHidden));
   });
   document.getElementById("btnCloseNotifs").addEventListener("click", () => {
-    document.getElementById("notifDrawer").classList.add("hidden");
+    notifDrawer.classList.add("hidden");
+    notifDrawer.setAttribute("aria-hidden", "true");
   });
   document.getElementById("btnMarkAllRead").addEventListener("click", async () => {
     await api("/api/notifications/read", { method: "POST", body: "{}" });
     await refreshDashboard();
   });
 
-  // Modal close buttons
+  // Modal close buttons, backdrop click & Escape key
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.close));
+  });
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-hidden", "true");
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => closeModal(m.id));
+    if (!notifDrawer.classList.contains("hidden")) {
+      notifDrawer.classList.add("hidden");
+      notifDrawer.setAttribute("aria-hidden", "true");
+    }
   });
 
   // File upload preview

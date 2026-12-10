@@ -1,11 +1,17 @@
 """Configuration, campus spatial graph, taxonomy, and scoring thresholds."""
 
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-UPLOAD_DIR = BASE_DIR / "uploads"
 STATIC_DIR = BASE_DIR / "static"
-DB_PATH = BASE_DIR / "detective.db"
+
+if os.environ.get("VERCEL"):
+    UPLOAD_DIR = Path("/tmp/uploads")
+    DB_PATH = Path("/tmp/detective.db")
+else:
+    UPLOAD_DIR = BASE_DIR / "uploads"
+    DB_PATH = BASE_DIR / "detective.db"
 
 CATEGORIES = [
     "ID Card & Documents",

@@ -323,9 +323,17 @@ def create_server(host: str = "127.0.0.1", port: int = 8080, seed: bool = True) 
     orchestrator = AgentOrchestrator(db)
     if seed:
         seed_initial_cases(db, orchestrator)
-    handler = make_handler(db, orchestrator)
-    server = ThreadingHTTPServer((host, port), handler)
+    handler_cls = make_handler(db, orchestrator)
+    server = ThreadingHTTPServer((host, port), handler_cls)
     return server, db, orchestrator
+
+
+# Top-level Vercel Python Serverless entrypoint (BaseHTTPRequestHandler subclass)
+load_dotenv()
+_vercel_db = Database()
+_vercel_orchestrator = AgentOrchestrator(_vercel_db)
+seed_initial_cases(_vercel_db, _vercel_orchestrator)
+handler = make_handler(_vercel_db, _vercel_orchestrator)
 
 
 def main() -> None:
