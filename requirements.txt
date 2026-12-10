@@ -1,0 +1,3 @@
+# Zero required third-party packages!
+# Built cleanly on Python 3.12+ standard library (http.server, sqlite3, zlib, urllib).
+# Optional: set GEMINI_API_KEY in environment or UI Settings to enable live Gemini Multimodal Vision.

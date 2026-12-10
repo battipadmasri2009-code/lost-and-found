@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Lost &amp; Found Detective — AI Multi-Agent Campus Recovery</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+            <circle cx="11" cy="11" r="2.5"></circle>
+          </svg>
+        </div>
+        <div>
+          <h1>The Lost &amp; Found Detective</h1>
+          <p class="subtitle">Autonomous Multi-Agent Campus Intelligence &amp; Recovery</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="role-switch" title="Switch perspective to inspect role-specific notifications & controls">
+          <span class="role-label">View As:</span>
+          <select id="roleSelect" aria-label="Persona View">
+            <option value="all">All Personas</option>
+            <option value="owner">Owner / Claimant</option>
+            <option value="finder">Finder / Custodian</option>
+            <option value="security">Campus Security</option>
+          </select>
+        </div>
+
+        <button class="btn btn-amber" id="btnOpenLost">+ Report Lost</button>
+        <button class="btn btn-emerald" id="btnOpenFound">+ Submit Found</button>
+        <button class="btn btn-indigo" id="btnRunSweep">⚡ Run Agent Sweep</button>
+        <button class="btn btn-ghost icon-btn" id="btnNotifs" aria-label="Notifications">
+          <span>🔔</span>
+          <span class="badge-count hidden" id="notifBadge">0</span>
+        </button>
+        <button class="btn btn-ghost icon-btn" id="btnSettings" aria-label="AI Settings" title="Image Intelligence & AI Settings">⚙</button>
+      </div>
+    </header>
+
+    <!-- KPI Strip -->
+    <section class="kpi-strip" aria-label="Platform Statistics">
+      <div class="kpi-card">
+        <span class="kpi-label">Lost Reports</span>
+        <strong class="kpi-value text-amber" id="kpiLost">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Found Submissions</span>
+        <strong class="kpi-value text-emerald" id="kpiFound">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Active AI Matches</span>
+        <strong class="kpi-value text-indigo" id="kpiMatches">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Verified / Handoff</span>
+        <strong class="kpi-value text-cyan" id="kpiVerified">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Items Recovered</span>
+        <strong class="kpi-value text-emerald" id="kpiRecovered">0</strong>
+      </div>
+    </section>
+
+    <!-- Main Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="matches" role="tab">🕵️ Detective Match Board</button>
+      <button class="tab" data-tab="map" role="tab">🗺️ Campus Map &amp; Inventory</button>
+      <button class="tab" data-tab="agents" role="tab">🤖 Multi-Agent Command Center</button>
+    </nav>
+
+    <!-- Tab 1: Detective Match Board -->
+    <main class="tab-panel active" id="tab-matches">
+      <div class="panel-toolbar">
+        <div class="filter-pills" id="matchStatusFilters">
+          <button class="pill active" data-status="all">All Matches</button>
+          <button class="pill" data-status="pending">Action Needed</button>
+          <button class="pill" data-status="handoff">Handoff Scheduled</button>
+          <button class="pill" data-status="recovered">Recovered</button>
+        </div>
+        <div class="vision-pill" id="visionStatusPill">
+          <span class="dot-live"></span>
+          <span id="visionStatusText">Local Image Intelligence Active</span>
+        </div>
+      </div>
+
+      <div id="matchesGrid" class="matches-grid"></div>
+    </main>
+
+    <!-- Tab 2: Campus Map & Inventory -->
+    <main class="tab-panel" id="tab-map">
+      <div class="map-layout">
+        <section class="card map-card">
+          <div class="card-header">
+            <div>
+              <h2>Live Campus Spatial Graph</h2>
+              <p class="muted">Click any building node to filter items; dashed arcs show AI-linked Lost ↔ Found pairs.</p>
+            </div>
+            <button class="btn btn-sm btn-ghost" id="btnClearLocFilter">Show All Zones</button>
+          </div>
+          <div class="svg-map-wrap">
+            <svg id="campusMapSvg" viewBox="0 0 960 800" role="img" aria-label="Interactive Campus Map"></svg>
+          </div>
+        </section>
+
+        <section class="card inventory-card">
+          <div class="card-header inventory-controls">
+            <h2>Campus Catalog</h2>
+            <div class="inventory-filters">
+              <select id="invTypeFilter" aria-label="Filter by Report Type">
+                <option value="all">Lost &amp; Found</option>
+                <option value="lost">Lost Only</option>
+                <option value="found">Found Only</option>
+              </select>
+              <select id="invCatFilter" aria-label="Filter by Category">
+                <option value="all">All Categories</option>
+              </select>
+              <input type="search" id="invSearch" placeholder="Search brand, color, item..." />
+            </div>
+          </div>
+          <div id="inventoryList" class="inventory-list"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Tab 3: Multi-Agent Command Center -->
+    <main class="tab-panel" id="tab-agents">
+      <section class="agent-pipeline-card card">
+        <div class="card-header">
+          <div>
+            <h2>Coordinated 5-Agent Workflow Architecture</h2>
+            <p class="muted">Every submission triggers autonomous intake analysis, cross-modal matching, challenge generation, outreach, and handoff coordination.</p>
+          </div>
+          <button class="btn btn-sm btn-indigo" id="btnSweepFromAgents">⚡ Trigger Autonomous Sweep</button>
+        </div>
+        <div class="agent-nodes" id="agentNodes"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Live Agent Execution &amp; Reasoning Trace</h2>
+          <span class="muted" id="traceCountLabel">0 events</span>
+        </div>
+        <div id="agentTraceFeed" class="trace-feed"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Notifications Drawer -->
+  <aside class="drawer hidden" id="notifDrawer" aria-label="Notifications Inbox">
+    <div class="drawer-header">
+      <div>
+        <h3>NotifierAgent Inbox</h3>
+        <p class="muted small" id="notifRoleHint">Showing all campus alerts</p>
+      </div>
+      <div class="drawer-actions">
+        <button class="btn btn-sm btn-ghost" id="btnMarkAllRead">Mark all read</button>
+        <button class="btn btn-sm btn-ghost" id="btnCloseNotifs">✕</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="notifList"></div>
+  </aside>
+
+  <!-- Report Lost / Found Modal -->
+  <div class="modal-backdrop hidden" id="reportModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="reportModalTitle">Submit Report</h3>
+          <p class="muted small">IntakeVisionAgent extracts visual fingerprints, attributes, and automatically protects sensitive info.</p>
+        </div>
+        <div class="row-gap">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnFillDemo">✨ Fill Demo Case</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-close="reportModal">✕</button>
+        </div>
+      </div>
+
+      <form id="reportForm" class="modal-body form-grid">
+        <input type="hidden" id="fReportType" value="lost" />
+
+        <div class="form-col">
+          <label>
+            Item Title *
+            <input type="text" id="fTitle" required placeholder="e.g. Sony WH-1000XM5 Silver Headphones" />
+          </label>
+          <div class="two-col">
+            <label>
+              Category
+              <select id="fCategory"></select>
+            </label>
+            <label>
+              Campus Location *
+              <select id="fLocation"></select>
+            </label>
+          </div>
+          <div class="two-col">
+            <label>
+              Specific Spot / Room
+              <input type="text" id="fLocationDetail" placeholder="e.g. 2nd Floor Quiet Zone Table 8" />
+            </label>
+            <label>
+              Date &amp; Time *
+              <input type="datetime-local" id="fEventTime" required />
+            </label>
+          </div>
+          <label>
+            Public Description *
+            <textarea id="fDescription" rows="3" required placeholder="Describe color, brand, size, and general appearance..."></textarea>
+          </label>
+          <label class="privacy-box">
+            <span>🔒 Confidential Ownership Details (Never Shown Publicly)</span>
+            <textarea id="fPrivate" rows="2" placeholder="Hidden facts used by OwnershipVerifierAgent: e.g., pocket contents, ID last 4 digits, lockscreen, stickers..."></textarea>
+          </label>
+          <div class="two-col">
+            <label>
+              Your Name *
+              <input type="text" id="fName" required placeholder="Alex Rivera" />
+            </label>
+            <label>
+              Campus Email / Contact *
+              <input type="text" id="fContact" required placeholder="alex.rivera@campus.edu" />
+            </label>
+          </div>
+        </div>
+
+        <div class="form-col upload-col">
+          <label class="upload-dropzone" id="uploadDropzone">
+            <input type="file" id="fImageInput" accept="image/png,image/jpeg,image/webp" hidden />
+            <div id="uploadPlaceholder">
+              <div class="upload-icon">📷</div>
+              <strong>Attach Item Photo</strong>
+              <p class="muted small">PNG, JPG, or WebP — analyzed locally via canvas &amp; pixel intelligence</p>
+            </div>
+            <img id="uploadPreviewImg" class="hidden" alt="Uploaded item preview" />
+          </label>
+          <div class="canvas-intel-box hidden" id="canvasIntelBox">
+            <div class="small bold">Live Image Intelligence Preview</div>
+            <div class="swatch-row" id="previewSwatches"></div>
+            <div class="muted small" id="previewMeta"></div>
+          </div>
+          <button type="submit" class="btn btn-indigo btn-block" id="btnSubmitReport">Run Multi-Agent Intake &amp; Match</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Ownership Verification Modal -->
+  <div class="modal-backdrop hidden" id="verifyModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3>🔐 OwnershipVerifierAgent Challenge</h3>
+          <p class="muted small" id="verifySubtitle">Answer confidential questions derived from custodian notes.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-close="verifyModal">✕</button>
+      </div>
+      <form id="verifyForm" class="modal-body">
+        <input type="hidden" id="vMatchId" />
+        <div id="verifyQuestionsWrap" class="questions-stack"></div>
+        <label class="slot-select">
+          Preferred Safe Campus Pickup Window
+          <select id="vSlot">
+            <option>Today, 2:00 PM - 5:00 PM</option>
+            <option>Today, 5:00 PM - 7:30 PM</option>
+            <option>Tomorrow, 10:00 AM - 1:00 PM</option>
+            <option>Tomorrow, 2:00 PM - 5:00 PM</option>
+          </select>
+        </label>
+        <div id="verifyFeedbackBanner" class="feedback-banner hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="verifyModal">Cancel</button>
+          <button type="submit" class="btn btn-indigo">Submit Verification Answers</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Staff Review Modal -->
+  <div class="modal-backdrop hidden" id="reviewModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3>🛡 Campus Security Officer Review</h3>
+          <p class="muted small">Manual escalation review for borderline verification cases.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-close="reviewModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="rMatchId" />
+        <div id="reviewDetails" class="questions-stack"></div>
+        <label style="margin-top: 12px; display: block;">
+          Officer Note
+          <input type="text" id="rNote" placeholder="e.g. Verified student ID photo at security counter" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger" id="btnReviewReject">Decline Claim</button>
+          <button type="button" class="btn btn-emerald" id="btnReviewApprove">Approve &amp; Schedule Handoff</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Item Inspector Modal -->
+  <div class="modal-backdrop hidden" id="itemModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="itemModalTitle">Item Intelligence Profile</h3>
+          <p class="muted small" id="itemModalSub"></p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-close="itemModal">✕</button>
+      </div>
+      <div class="modal-body" id="itemModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3>⚙ Image Intelligence &amp; AI Settings</h3>
+          <p class="muted small">Configure optional Gemini Multimodal Vision API or run 100% locally.</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-close="settingsModal">✕</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <div class="info-callout">
+          <strong>Hybrid Intelligence Mode:</strong> Our built-in pure-Python pixel decoder, HSV color histogram, dHash, and synonym NLP engine run offline out of the box. Optionally add a Gemini API key to enable live multimodal OCR and LLM verification question synthesis.
+        </div>
+        <label style="margin-top: 12px; display: block;">
+          Gemini API Key (Optional)
+          <input type="password" id="sGeminiKey" placeholder="AIza... (leave blank for local mode)" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="settingsModal">Close</button>
+          <button type="submit" class="btn btn-indigo">Save Configuration</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
