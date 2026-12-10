@@ -1,6 +1,19 @@
-"""Main HTTP server & REST API for The Lost & Found Detective."""
+"""Main HTTP server & REST API for The Lost & Found Detective.
+
+Vercel entrypoint: this file lives at api/index.py and exposes a top-level
+`handler` (BaseHTTPRequestHandler subclass). Locally you can still run:
+    python api/index.py
+"""
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Make the repo root importable so `from backend...` works from api/index.py
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import base64
 import json
@@ -10,7 +23,6 @@ import re
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -20,6 +32,10 @@ from backend.db import Database, utc_now_iso
 from backend.seed_data import seed_initial_cases
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+
+# On Vercel the filesystem is read-only except /tmp
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+RUNTIME_UPLOAD_DIR = Path("/tmp/uploads") if ON_VERCEL else UPLOAD_DIR
 
 
 def load_dotenv(env_path: Path | None = None) -> None:
@@ -47,7 +63,7 @@ def _safe_filename(ext: str) -> str:
     return f"upload_{uuid.uuid4().hex[:10]}.{clean_ext}"
 
 
-def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Path = UPLOAD_DIR) -> tuple[Path, str]:
+def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Path = RUNTIME_UPLOAD_DIR) -> tuple[Path, str]:
     upload_dir.mkdir(parents=True, exist_ok=True)
     header, _, b64_part = data_url.partition(",")
     if not b64_part:
@@ -112,7 +128,7 @@ def make_handler(
     db: Database,
     orchestrator: AgentOrchestrator,
     static_dir: Path = STATIC_DIR,
-    upload_dir: Path = UPLOAD_DIR,
+    upload_dir: Path = RUNTIME_UPLOAD_DIR,
 ):
     """Build a request handler class bound to the provided Database and AgentOrchestrator."""
 
