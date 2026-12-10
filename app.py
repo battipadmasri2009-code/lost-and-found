@@ -340,7 +340,7 @@ _vercel_orchestrator = AgentOrchestrator(_vercel_db)
 seed_initial_cases(_vercel_db, _vercel_orchestrator)
 
 
-def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
+def _wsgi_app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
     """WSGI application entrypoint for Vercel Python runtime."""
     method = environ.get("REQUEST_METHOD", "GET").upper()
     path = environ.get("PATH_INFO", "/")
@@ -370,7 +370,40 @@ def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable
     return [body]
 
 
-application = app
+app = _wsgi_app
+application = _wsgi_app
+
+
+class handler(BaseHTTPRequestHandler):
+    """Explicit BaseHTTPRequestHandler entrypoint for Vercel zero-config Python."""
+
+    protocol_version = "HTTP/1.1"
+
+    def _dispatch(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw_body = self.rfile.read(length) if length > 0 else b""
+        status, content_type, body = _handle_request(
+            method=method,
+            raw_path=self.path,
+            raw_body=raw_body,
+            db=_vercel_db,
+            orchestrator=_vercel_orchestrator,
+            static_dir=STATIC_DIR,
+            upload_dir=UPLOAD_DIR,
+        )
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if content_type.startswith("application/json"):
+            self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
 
 
 def main() -> None:
