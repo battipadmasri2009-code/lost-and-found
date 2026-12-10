@@ -1,19 +1,6 @@
-"""Main HTTP server & REST API for The Lost & Found Detective.
-
-Vercel entrypoint: this file lives at api/index.py and exposes a top-level
-`handler` (BaseHTTPRequestHandler subclass). Locally you can still run:
-    python api/index.py
-"""
+"""Main HTTP server, WSGI app (Vercel entrypoint), & REST API for The Lost & Found Detective."""
 
 from __future__ import annotations
-
-import sys
-from pathlib import Path
-
-# Make the repo root importable so `from backend...` works from api/index.py
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
 
 import base64
 import json
@@ -23,7 +10,8 @@ import re
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, urlparse
 
 from backend.agents import AgentOrchestrator
@@ -32,10 +20,6 @@ from backend.db import Database, utc_now_iso
 from backend.seed_data import seed_initial_cases
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
-
-# On Vercel the filesystem is read-only except /tmp
-ON_VERCEL = bool(os.environ.get("VERCEL"))
-RUNTIME_UPLOAD_DIR = Path("/tmp/uploads") if ON_VERCEL else UPLOAD_DIR
 
 
 def load_dotenv(env_path: Path | None = None) -> None:
@@ -63,7 +47,7 @@ def _safe_filename(ext: str) -> str:
     return f"upload_{uuid.uuid4().hex[:10]}.{clean_ext}"
 
 
-def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Path = RUNTIME_UPLOAD_DIR) -> tuple[Path, str]:
+def _save_data_url_image(data_url: str, filename_hint: str = "", upload_dir: Path = UPLOAD_DIR) -> tuple[Path, str]:
     upload_dir.mkdir(parents=True, exist_ok=True)
     header, _, b64_part = data_url.partition(",")
     if not b64_part:
@@ -124,210 +108,215 @@ def _build_dashboard_payload(db: Database, role: str = "all") -> dict[str, Any]:
     }
 
 
-def make_handler(
+def _json_response(payload: Any, status: int = HTTPStatus.OK) -> tuple[int, str, bytes]:
+    return status, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8")
+
+
+def _file_response(file_path: Path) -> tuple[int, str, bytes]:
+    if not file_path.exists() or not file_path.is_file():
+        return _json_response({"error": "File not found"}, HTTPStatus.NOT_FOUND)
+    mime, _ = mimetypes.guess_type(str(file_path))
+    return HTTPStatus.OK, mime or "application/octet-stream", file_path.read_bytes()
+
+
+def _handle_request(
+    method: str,
+    raw_path: str,
+    raw_body: bytes,
     db: Database,
     orchestrator: AgentOrchestrator,
     static_dir: Path = STATIC_DIR,
-    upload_dir: Path = RUNTIME_UPLOAD_DIR,
-):
-    """Build a request handler class bound to the provided Database and AgentOrchestrator."""
+    upload_dir: Path = UPLOAD_DIR,
+) -> tuple[int, str, bytes]:
+    parsed = urlparse(raw_path)
+    path = parsed.path
+    qs = parse_qs(parsed.query)
 
-    class DetectiveHandler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+    if method == "GET":
+        if path == "/api/health":
+            gemini_key = db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
+            return _json_response(
+                {
+                    "ok": True,
+                    "items": db.count_items(),
+                    "matches": len(db.list_matches()),
+                    "gemini_configured": bool(gemini_key.strip()),
+                }
+            )
 
-        def log_message(self, format: str, *args: Any) -> None:
-            # Keep stdout clean during tests; minimal logging when running interactively
-            if os.environ.get("DETECTIVE_QUIET") != "1":
-                super().log_message(format, *args)
+        if path == "/api/meta":
+            gemini_key = db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
+            return _json_response(
+                {
+                    "locations": CAMPUS_LOCATIONS,
+                    "categories": CATEGORIES,
+                    "gemini_configured": bool(gemini_key.strip()),
+                }
+            )
 
-        def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+        if path == "/api/dashboard":
+            role = (qs.get("role", ["all"])[0] or "all").strip()
+            return _json_response(_build_dashboard_payload(db, role=role))
 
-        def _send_file(self, file_path: Path) -> None:
-            if not file_path.exists() or not file_path.is_file():
-                self._send_json({"error": "File not found"}, HTTPStatus.NOT_FOUND)
-                return
-            mime, _ = mimetypes.guess_type(str(file_path))
-            data = file_path.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime or "application/octet-stream")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+        if path == "/api/items":
+            rtype = qs.get("type", [None])[0]
+            status = qs.get("status", [None])[0]
+            cat = qs.get("category", [None])[0]
+            return _json_response({"items": db.list_items(report_type=rtype, status=status, category=cat)})
 
-        def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
-                return {}
-            if length > MAX_UPLOAD_BYTES * 2:
-                raise ValueError("Payload too large")
-            raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+        if path.startswith("/uploads/"):
+            rel = path[len("/uploads/") :]
+            target = (upload_dir / rel).resolve()
+            if not str(target).startswith(str(upload_dir.resolve())):
+                return _json_response({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+            if not target.is_file():
+                # Fallback to bundled seeded uploads when UPLOAD_DIR is /tmp/uploads on serverless
+                bundled_dir = (BASE_DIR / "uploads").resolve()
+                bundled_target = (bundled_dir / rel).resolve()
+                if str(bundled_target).startswith(str(bundled_dir)) and bundled_target.is_file():
+                    target = bundled_target
+            return _file_response(target)
 
-        def do_GET(self) -> None:
-            parsed = urlparse(self.path)
-            path = parsed.path
-            qs = parse_qs(parsed.query)
+        if path == "/" or path == "/index.html":
+            return _file_response(static_dir / "index.html")
 
-            if path == "/api/health":
-                gemini_key = db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
-                self._send_json(
-                    {
-                        "ok": True,
-                        "items": db.count_items(),
-                        "matches": len(db.list_matches()),
-                        "gemini_configured": bool(gemini_key.strip()),
-                    }
-                )
-                return
+        rel_static = path.lstrip("/")
+        target_static = (static_dir / rel_static).resolve()
+        if str(target_static).startswith(str(static_dir.resolve())) and target_static.is_file():
+            return _file_response(target_static)
 
-            if path == "/api/meta":
-                gemini_key = db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")
-                self._send_json(
-                    {
-                        "locations": CAMPUS_LOCATIONS,
-                        "categories": CATEGORIES,
-                        "gemini_configured": bool(gemini_key.strip()),
-                    }
-                )
-                return
+        return _json_response({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
-            if path == "/api/dashboard":
-                role = (qs.get("role", ["all"])[0] or "all").strip()
-                self._send_json(_build_dashboard_payload(db, role=role))
-                return
+    if method == "POST":
+        try:
+            if len(raw_body) > MAX_UPLOAD_BYTES * 2:
+                return _json_response({"error": "Payload too large"}, HTTPStatus.BAD_REQUEST)
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_response({"error": f"Invalid request body: {exc}"}, HTTPStatus.BAD_REQUEST)
 
+        try:
             if path == "/api/items":
-                rtype = qs.get("type", [None])[0]
-                status = qs.get("status", [None])[0]
-                cat = qs.get("category", [None])[0]
-                self._send_json({"items": db.list_items(report_type=rtype, status=status, category=cat)})
-                return
+                for req_field in ("report_type", "title", "description"):
+                    if not (body.get(req_field) or "").strip():
+                        return _json_response({"error": f"Missing required field: {req_field}"}, HTTPStatus.BAD_REQUEST)
+                if body["report_type"] not in ("lost", "found"):
+                    return _json_response({"error": "report_type must be 'lost' or 'found'"}, HTTPStatus.BAD_REQUEST)
 
-            if path.startswith("/uploads/"):
-                rel = path[len("/uploads/") :]
-                target = (upload_dir / rel).resolve()
-                if not str(target).startswith(str(upload_dir.resolve())):
-                    self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
-                    return
-                self._send_file(target)
-                return
-
-            if path == "/" or path == "/index.html":
-                self._send_file(static_dir / "index.html")
-                return
-
-            rel_static = path.lstrip("/")
-            target_static = (static_dir / rel_static).resolve()
-            if str(target_static).startswith(str(static_dir.resolve())) and target_static.is_file():
-                self._send_file(target_static)
-                return
-
-            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
-
-        def do_POST(self) -> None:
-            parsed = urlparse(self.path)
-            path = parsed.path
-
-            try:
-                body = self._read_json_body()
-            except (ValueError, json.JSONDecodeError) as exc:
-                self._send_json({"error": f"Invalid request body: {exc}"}, HTTPStatus.BAD_REQUEST)
-                return
-
-            try:
-                if path == "/api/items":
-                    for req_field in ("report_type", "title", "description"):
-                        if not (body.get(req_field) or "").strip():
-                            self._send_json({"error": f"Missing required field: {req_field}"}, HTTPStatus.BAD_REQUEST)
-                            return
-                    if body["report_type"] not in ("lost", "found"):
-                        self._send_json({"error": "report_type must be 'lost' or 'found'"}, HTTPStatus.BAD_REQUEST)
-                        return
-
-                    image_path_obj: Path | None = None
-                    if body.get("image_data_url"):
-                        image_path_obj, public_url = _save_data_url_image(
-                            body["image_data_url"],
-                            body.get("image_filename", ""),
-                            upload_dir=upload_dir,
-                        )
-                        body["image_path"] = public_url
-
-                    if not body.get("event_time"):
-                        body["event_time"] = utc_now_iso()
-
-                    result = orchestrator.handle_new_report(
-                        body,
-                        image_path=image_path_obj,
-                        client_features=body.get("client_visual_features"),
+                image_path_obj: Path | None = None
+                if body.get("image_data_url"):
+                    image_path_obj, public_url = _save_data_url_image(
+                        body["image_data_url"],
+                        body.get("image_filename", ""),
+                        upload_dir=upload_dir,
                     )
-                    self._send_json(result, HTTPStatus.CREATED)
-                    return
+                    body["image_path"] = public_url
 
-                if path == "/api/sweep":
-                    result = orchestrator.run_autonomous_sweep()
-                    self._send_json(result)
-                    return
+                if not body.get("event_time"):
+                    body["event_time"] = utc_now_iso()
 
-                m_verify = re.fullmatch(r"/api/matches/([^/]+)/verify", path)
-                if m_verify:
-                    match_id = m_verify.group(1)
-                    answers = body.get("answers") or []
-                    if not isinstance(answers, list):
-                        self._send_json({"error": "answers must be a list"}, HTTPStatus.BAD_REQUEST)
-                        return
-                    slot = body.get("preferred_slot") or "Today, 2:00 PM - 5:00 PM"
-                    result = orchestrator.submit_verification(match_id, [str(a) for a in answers], preferred_slot=slot)
-                    self._send_json(result)
-                    return
+                result = orchestrator.handle_new_report(
+                    body,
+                    image_path=image_path_obj,
+                    client_features=body.get("client_visual_features"),
+                )
+                return _json_response(result, HTTPStatus.CREATED)
 
-                m_review = re.fullmatch(r"/api/matches/([^/]+)/review", path)
-                if m_review:
-                    match_id = m_review.group(1)
-                    decision = (body.get("decision") or "").strip()
-                    if decision.lower() not in {"approve", "approved", "reject", "rejected", "verify", "verified", "decline"}:
-                        self._send_json({"error": "decision must be approve or reject"}, HTTPStatus.BAD_REQUEST)
-                        return
-                    result = orchestrator.staff_review_decision(
+            if path == "/api/sweep":
+                return _json_response(orchestrator.run_autonomous_sweep())
+
+            m_verify = re.fullmatch(r"/api/matches/([^/]+)/verify", path)
+            if m_verify:
+                match_id = m_verify.group(1)
+                answers = body.get("answers") or []
+                if not isinstance(answers, list):
+                    return _json_response({"error": "answers must be a list"}, HTTPStatus.BAD_REQUEST)
+                slot = body.get("preferred_slot") or "Today, 2:00 PM - 5:00 PM"
+                return _json_response(
+                    orchestrator.submit_verification(match_id, [str(a) for a in answers], preferred_slot=slot)
+                )
+
+            m_review = re.fullmatch(r"/api/matches/([^/]+)/review", path)
+            if m_review:
+                match_id = m_review.group(1)
+                decision = (body.get("decision") or "").strip()
+                if decision.lower() not in {"approve", "approved", "reject", "rejected", "verify", "verified", "decline"}:
+                    return _json_response({"error": "decision must be approve or reject"}, HTTPStatus.BAD_REQUEST)
+                return _json_response(
+                    orchestrator.staff_review_decision(
                         match_id,
                         decision=decision,
                         staff_note=body.get("staff_note", ""),
                         preferred_slot=body.get("preferred_slot", "Today, 2:00 PM - 5:00 PM"),
                     )
-                    self._send_json(result)
-                    return
+                )
 
-                m_recover = re.fullmatch(r"/api/matches/([^/]+)/recover", path)
-                if m_recover:
-                    match_id = m_recover.group(1)
-                    result = orchestrator.confirm_recovery(match_id, pickup_code=body.get("pickup_code", ""))
-                    self._send_json(result)
-                    return
+            m_recover = re.fullmatch(r"/api/matches/([^/]+)/recover", path)
+            if m_recover:
+                match_id = m_recover.group(1)
+                return _json_response(
+                    orchestrator.confirm_recovery(match_id, pickup_code=body.get("pickup_code", ""))
+                )
 
-                if path == "/api/notifications/read":
-                    db.mark_notification_read(body.get("id"))
-                    self._send_json({"ok": True})
-                    return
+            if path == "/api/notifications/read":
+                db.mark_notification_read(body.get("id"))
+                return _json_response({"ok": True})
 
-                if path == "/api/settings":
-                    if "gemini_api_key" in body:
-                        db.set_setting("gemini_api_key", str(body["gemini_api_key"]).strip())
-                    configured = bool((db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")).strip())
-                    self._send_json({"ok": True, "gemini_configured": configured})
-                    return
+            if path == "/api/settings":
+                if "gemini_api_key" in body:
+                    db.set_setting("gemini_api_key", str(body["gemini_api_key"]).strip())
+                configured = bool((db.get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")).strip())
+                return _json_response({"ok": True, "gemini_configured": configured})
 
-                self._send_json({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-            except Exception as exc:
-                self._send_json({"error": f"Internal error: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return _json_response({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            return _json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            return _json_response({"error": f"Internal error: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return _json_response({"error": "Method not allowed"}, HTTPStatus.METHOD_NOT_ALLOWED)
+
+
+def make_handler(
+    db: Database,
+    orchestrator: AgentOrchestrator,
+    static_dir: Path = STATIC_DIR,
+    upload_dir: Path = UPLOAD_DIR,
+):
+    """Build a BaseHTTPRequestHandler class bound to the provided Database and AgentOrchestrator."""
+
+    class DetectiveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            if os.environ.get("DETECTIVE_QUIET") != "1":
+                super().log_message(format, *args)
+
+        def _dispatch(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(length) if length > 0 else b""
+            status, content_type, body = _handle_request(
+                method=method,
+                raw_path=self.path,
+                raw_body=raw_body,
+                db=db,
+                orchestrator=orchestrator,
+                static_dir=static_dir,
+                upload_dir=upload_dir,
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if content_type.startswith("application/json"):
+                self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
 
     return DetectiveHandler
 
@@ -344,12 +333,44 @@ def create_server(host: str = "127.0.0.1", port: int = 8080, seed: bool = True) 
     return server, db, orchestrator
 
 
-# Top-level Vercel Python Serverless entrypoint (BaseHTTPRequestHandler subclass)
+# Top-level Vercel Python WSGI entrypoint
 load_dotenv()
 _vercel_db = Database()
 _vercel_orchestrator = AgentOrchestrator(_vercel_db)
 seed_initial_cases(_vercel_db, _vercel_orchestrator)
-handler = make_handler(_vercel_db, _vercel_orchestrator)
+
+
+def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
+    """WSGI application entrypoint for Vercel Python runtime."""
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    path = environ.get("PATH_INFO", "/")
+    query = environ.get("QUERY_STRING", "")
+    raw_path = f"{path}?{query}" if query else path
+
+    length = int(environ.get("CONTENT_LENGTH") or 0)
+    raw_body = environ["wsgi.input"].read(length) if length > 0 and "wsgi.input" in environ else b""
+
+    status_code, content_type, body = _handle_request(
+        method=method,
+        raw_path=raw_path,
+        raw_body=raw_body,
+        db=_vercel_db,
+        orchestrator=_vercel_orchestrator,
+        static_dir=STATIC_DIR,
+        upload_dir=UPLOAD_DIR,
+    )
+    reason = HTTPStatus(status_code).phrase
+    headers = [
+        ("Content-Type", content_type),
+        ("Content-Length", str(len(body))),
+    ]
+    if content_type.startswith("application/json"):
+        headers.append(("Cache-Control", "no-store"))
+    start_response(f"{status_code} {reason}", headers)
+    return [body]
+
+
+application = app
 
 
 def main() -> None:
